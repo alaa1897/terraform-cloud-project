@@ -1,0 +1,6 @@
+# Accepted risks — each exception is justified and reviewed (see docs/decisions.md).
+
+# AVD-AWS-0132: S3 bucket encryption should use a customer-managed KMS key.
+# Accepted: SSE-S3 (AES-256) encryption is enabled on every bucket. A CMK adds key-management cost
+# and IAM key policies that Learner Lab does not let us manage. Revisit on a real AWS account.
+AVD-AWS-0132

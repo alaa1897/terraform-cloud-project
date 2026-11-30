@@ -1,0 +1,16 @@
+# Template documenting every input of an environment. Copy to terraform.tfvars and adapt.
+# NEVER put secrets here: the RDS master password is managed by AWS Secrets Manager.
+
+aws_region       = "us-east-1"                  # Learner Lab: us-east-1 or us-west-2 only
+project_name     = "cloud5"                     # naming prefix <project>-<env>-<resource>
+environment      = "dev"                        # dev | test | prod
+owner            = "your-name"                  # Owner tag
+vpc_cidr         = "10.20.0.0/16"               # dev 10.20 / test 10.30 / prod 10.40
+azs              = ["us-east-1a", "us-east-1b"] # at least 2 AZs
+nat_gateway_mode = "single"                     # single (cheap) | per_az (HA, prod)
+
+# Added with the next modules:
+# instance_type     = "t3.medium"
+# min_size          = 2
+# max_size          = 4
+# db_instance_class = "db.t3.micro"

@@ -1,0 +1,34 @@
+# Terraform working directories and state — state lives ONLY in the S3 backend
+**/.terraform/*
+*.tfstate
+*.tfstate.*
+*.tfplan
+tfplan
+plan.txt
+crash.log
+crash.*.log
+
+# Override files are for local experiments only
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+
+# Secrets must never be committed. Non-sensitive sizing lives in terraform.tfvars (committed);
+# anything sensitive goes in *.secret.tfvars (ignored) or, better, in AWS Secrets Manager.
+*.secret.tfvars
+*.auto.tfvars.json
+backend.hcl
+.env
+.env.*
+
+# Kubernetes / AWS local files
+kubeconfig*
+*.pem
+*.key
+
+# Editors / OS
+.idea/
+.vscode/
+*.swp
+.DS_Store

@@ -1,0 +1,292 @@
+# Infrastructure pipeline
+#
+#  Pull Request  -> static checks -> plan dev + test + prod -> plan posted as PR comment (no apply)
+#  Push to main  -> static checks -> plan dev -> apply dev (automatic)
+#  Manual run    -> static checks -> plan <env> (or destroy plan) -> apply after approval
+#
+# Approvals are enforced by GitHub Environments (Settings > Environments):
+#   dev  : no reviewer (automatic)
+#   test : required reviewer
+#   prod : required reviewer + deployment branches restricted to "main"
+# The apply job also refuses to run outside refs/heads/main, so prod can never be
+# deployed from an unprotected branch.
+#
+# Credentials: AWS Learner Lab forbids creating IAM roles, so OIDC federation is impossible.
+# Short-lived lab credentials are stored as repository secrets by scripts/refresh-gh-secrets.sh.
+
+name: terraform
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "bootstrap/**"
+      - "modules/**"
+      - "environments/**"
+      - ".tflint.hcl"
+      - ".github/workflows/terraform.yml"
+  push:
+    branches: [main]
+    paths:
+      - "modules/**"
+      - "environments/**"
+      - ".github/workflows/terraform.yml"
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Target environment"
+        type: choice
+        options: [dev, test, prod]
+        default: dev
+      action:
+        description: "plan only, apply, or destroy"
+        type: choice
+        options: [plan, apply, destroy]
+        default: plan
+
+permissions:
+  contents: read
+
+env:
+  TF_VERSION: "1.10.5"
+  TF_IN_AUTOMATION: "true"
+  AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+
+jobs:
+  # ---------------------------------------------------------------------------
+  static-checks:
+    name: Static checks (fmt, validate, tflint, trivy)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: terraform fmt
+        run: terraform fmt -check -recursive -diff
+
+      - name: terraform validate (every root, no backend)
+        run: |
+          for dir in bootstrap environments/*; do
+            echo "::group::validate $dir"
+            terraform -chdir="$dir" init -backend=false -input=false
+            terraform -chdir="$dir" validate
+            echo "::endgroup::"
+          done
+
+      - uses: terraform-linters/setup-tflint@v4
+
+      - name: tflint
+        run: |
+          tflint --init
+          tflint --recursive --config "$GITHUB_WORKSPACE/.tflint.hcl" --format compact
+
+      - name: Trivy IaC security scan
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: config
+          scan-ref: .
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+          trivyignores: .trivyignore
+
+  # ---------------------------------------------------------------------------
+  select:
+    name: Select environments
+    runs-on: ubuntu-latest
+    outputs:
+      envs: ${{ steps.pick.outputs.envs }}
+      action: ${{ steps.pick.outputs.action }}
+    steps:
+      - id: pick
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_ENV: ${{ inputs.environment }}
+          INPUT_ACTION: ${{ inputs.action }}
+        run: |
+          case "$EVENT" in
+            pull_request)      envs='["dev","test","prod"]'; action=plan ;;
+            push)              envs='["dev"]';               action=apply ;;
+            workflow_dispatch) envs="[\"$INPUT_ENV\"]";       action="$INPUT_ACTION" ;;
+          esac
+          echo "envs=$envs"     >> "$GITHUB_OUTPUT"
+          echo "action=$action" >> "$GITHUB_OUTPUT"
+          echo "Environments: $envs — action: $action"
+
+  # ---------------------------------------------------------------------------
+  plan:
+    name: Plan (${{ matrix.environment }})
+    needs: [static-checks, select]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    strategy:
+      fail-fast: false
+      matrix:
+        environment: ${{ fromJSON(needs.select.outputs.envs) }}
+    defaults:
+      run:
+        working-directory: environments/${{ matrix.environment }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Configure AWS credentials (Learner Lab session)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: terraform init
+        env:
+          TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+        run: terraform init -input=false -backend-config="bucket=${TF_STATE_BUCKET}"
+
+      - name: terraform plan
+        id: plan
+        env:
+          ACTION: ${{ needs.select.outputs.action }}
+        run: |
+          flags=""
+          if [ "$ACTION" = "destroy" ]; then flags="-destroy"; fi
+          set +e
+          terraform plan -input=false -lock-timeout=5m -detailed-exitcode $flags -out=tfplan
+          code=$?
+          set -e
+          if [ "$code" -eq 1 ]; then exit 1; fi
+          terraform show -no-color tfplan > plan.txt
+          summary="$(grep -E '^(Plan:|No changes\.)' plan.txt | tail -1)"
+          echo "summary=${summary:-No changes.}" >> "$GITHUB_OUTPUT"
+
+      - name: Publish plan to job summary
+        env:
+          ENV_NAME: ${{ matrix.environment }}
+          SUMMARY: ${{ steps.plan.outputs.summary }}
+        run: |
+          {
+            echo "## Terraform plan — \`$ENV_NAME\`"
+            echo "**$SUMMARY**"
+            echo '<details><summary>Full plan</summary>'
+            echo
+            echo '```hcl'
+            head -c 60000 plan.txt
+            echo '```'
+            echo '</details>'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload plan artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tfplan-${{ matrix.environment }}
+          path: |
+            environments/${{ matrix.environment }}/tfplan
+            environments/${{ matrix.environment }}/plan.txt
+            environments/${{ matrix.environment }}/.terraform.lock.hcl
+          include-hidden-files: true
+          retention-days: 5
+
+      - name: Comment plan on the pull request
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        env:
+          ENV_NAME: ${{ matrix.environment }}
+          SUMMARY: ${{ steps.plan.outputs.summary }}
+        with:
+          script: |
+            const fs = require('fs');
+            const env = process.env.ENV_NAME;
+            const marker = `<!-- terraform-plan-${env} -->`;
+            let plan = fs.readFileSync(`environments/${env}/plan.txt`, 'utf8');
+            if (plan.length > 60000) plan = plan.slice(0, 60000) + '\n... (truncated, see job summary)';
+            const body = [
+              marker,
+              `### Terraform plan — \`${env}\``,
+              `**${process.env.SUMMARY}**`,
+              '<details><summary>Show plan</summary>',
+              '',
+              '```hcl',
+              plan,
+              '```',
+              '</details>',
+              `_Run [#${context.runNumber}](${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId})_`,
+            ].join('\n');
+            const { data: comments } = await github.rest.issues.listComments({
+              ...context.repo, issue_number: context.issue.number, per_page: 100,
+            });
+            const existing = comments.find(c => c.body && c.body.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({ ...context.repo, comment_id: existing.id, body });
+            } else {
+              await github.rest.issues.createComment({ ...context.repo, issue_number: context.issue.number, body });
+            }
+
+  # ---------------------------------------------------------------------------
+  apply:
+    name: Apply (${{ matrix.environment }})
+    needs: [select, plan]
+    if: needs.select.outputs.action != 'plan' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        environment: ${{ fromJSON(needs.select.outputs.envs) }}
+    # GitHub Environment = approval gate (required reviewers on test/prod).
+    environment: ${{ matrix.environment }}
+    concurrency:
+      group: terraform-apply-${{ matrix.environment }}
+      cancel-in-progress: false
+    defaults:
+      run:
+        working-directory: environments/${{ matrix.environment }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Configure AWS credentials (Learner Lab session)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      # Apply EXACTLY the plan that was reviewed — no re-plan between review and apply.
+      - name: Download reviewed plan
+        uses: actions/download-artifact@v4
+        with:
+          name: tfplan-${{ matrix.environment }}
+          path: environments/${{ matrix.environment }}
+
+      - name: terraform init
+        env:
+          TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+        run: terraform init -input=false -backend-config="bucket=${TF_STATE_BUCKET}"
+
+      # If the state changed since the plan, Terraform refuses the stale plan: safe by design.
+      - name: terraform apply
+        run: terraform apply -input=false -lock-timeout=5m tfplan
+
+      - name: Publish outputs
+        env:
+          ENV_NAME: ${{ matrix.environment }}
+        run: |
+          {
+            echo "## Applied to \`$ENV_NAME\`"
+            echo '```'
+            terraform output -no-color || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
