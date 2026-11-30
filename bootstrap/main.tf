@@ -15,101 +15,27 @@ locals {
 
 # -----------------------------------------------------------------------------
 # Terraform remote state bucket (shared by dev / test / prod, one key per env)
+# Learner Lab-safe module: see modules/s3-bucket/README.md and ADR-010.
+# force_destroy = false -> `terraform destroy` never deletes the state bucket.
 # -----------------------------------------------------------------------------
-resource "aws_s3_bucket" "state" {
-  bucket = local.state_bucket_name
+module "state_bucket" {
+  source = "../modules/s3-bucket"
 
-  # Losing this bucket means losing track of every environment.
+  bucket_name                        = local.state_bucket_name
+  force_destroy                      = false
+  versioning_enabled                 = true
+  noncurrent_version_expiration_days = var.noncurrent_state_retention_days
+}
+
+# The first attempt used aws_s3_bucket, which the Learner Lab SCP breaks (403 on
+# GetBucketObjectLockConfiguration). Forget that resource WITHOUT deleting the bucket;
+# the module above adopts the existing bucket.
+removed {
+  from = aws_s3_bucket.state
+
   lifecycle {
-    prevent_destroy = true
+    destroy = false
   }
-}
-
-resource "aws_s3_bucket_ownership_controls" "state" {
-  bucket = aws_s3_bucket.state.id
-
-  rule {
-    object_ownership = "BucketOwnerEnforced" # disables ACLs entirely
-  }
-}
-
-resource "aws_s3_bucket_public_access_block" "state" {
-  bucket = aws_s3_bucket.state.id
-
-  block_public_acls       = true
-  block_public_policy     = true
-  ignore_public_acls      = true
-  restrict_public_buckets = true
-}
-
-resource "aws_s3_bucket_versioning" "state" {
-  bucket = aws_s3_bucket.state.id
-
-  versioning_configuration {
-    status = "Enabled" # every apply keeps the previous state: rollback is possible
-  }
-}
-
-resource "aws_s3_bucket_server_side_encryption_configuration" "state" {
-  bucket = aws_s3_bucket.state.id
-
-  rule {
-    apply_server_side_encryption_by_default {
-      sse_algorithm = "AES256"
-    }
-  }
-}
-
-resource "aws_s3_bucket_lifecycle_configuration" "state" {
-  bucket = aws_s3_bucket.state.id
-
-  rule {
-    id     = "expire-old-state-versions"
-    status = "Enabled"
-
-    filter {}
-
-    noncurrent_version_expiration {
-      noncurrent_days = var.noncurrent_state_retention_days
-    }
-
-    abort_incomplete_multipart_upload {
-      days_after_initiation = 7
-    }
-  }
-
-  depends_on = [aws_s3_bucket_versioning.state]
-}
-
-# Refuse any request that is not over TLS (state contains sensitive data).
-data "aws_iam_policy_document" "state" {
-  statement {
-    sid     = "DenyInsecureTransport"
-    effect  = "Deny"
-    actions = ["s3:*"]
-    resources = [
-      aws_s3_bucket.state.arn,
-      "${aws_s3_bucket.state.arn}/*",
-    ]
-
-    principals {
-      type        = "*"
-      identifiers = ["*"]
-    }
-
-    condition {
-      test     = "Bool"
-      variable = "aws:SecureTransport"
-      values   = ["false"]
-    }
-  }
-}
-
-resource "aws_s3_bucket_policy" "state" {
-  bucket = aws_s3_bucket.state.id
-  policy = data.aws_iam_policy_document.state.json
-
-  depends_on = [aws_s3_bucket_public_access_block.state]
 }
 
 # -----------------------------------------------------------------------------

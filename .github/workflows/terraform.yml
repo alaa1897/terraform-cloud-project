@@ -84,14 +84,11 @@ jobs:
           tflint --init
           tflint --recursive --config "$GITHUB_WORKSPACE/.tflint.hcl" --format compact
 
+      # Trivy runs from its official container image (no dependency on action version tags).
       - name: Trivy IaC security scan
-        uses: aquasecurity/trivy-action@0.28.0
-        with:
-          scan-type: config
-          scan-ref: .
-          severity: HIGH,CRITICAL
-          exit-code: "1"
-          trivyignores: .trivyignore
+        run: |
+          docker run --rm -v "$GITHUB_WORKSPACE:/src" -w /src aquasec/trivy:latest \
+            config --severity HIGH,CRITICAL --exit-code 1 --ignorefile .trivyignore .
 
   # ---------------------------------------------------------------------------
   select:

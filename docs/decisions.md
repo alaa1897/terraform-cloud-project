@@ -51,3 +51,15 @@ Short records of every significant choice, its reason and its trade-off. Reuse t
 ## ADR-009 — Security scanning with documented exceptions
 - Trivy scans all Terraform code on every PR and fails on HIGH/CRITICAL findings.
 - Accepted risks are listed in `.trivyignore`, each with a justification (e.g. SSE-S3 instead of a KMS CMK).
+
+## ADR-010 — S3 buckets created via AWS CLI (Learner Lab SCP workaround)
+- **Problem:** the Learner Lab Service Control Policy explicitly denies `s3:GetBucketObjectLockConfiguration`.
+  The `aws_s3_bucket` resource calls it on every read, so bucket creation fails with 403 (the bucket is created
+  but Terraform cannot read it back).
+- **Decision:** reusable module `modules/s3-bucket`: the bucket is created by `aws s3api create-bucket` inside a
+  `terraform_data` resource (idempotent), and all settings (versioning, encryption, public access block, ownership,
+  TLS-only policy, lifecycle) use the dedicated resources, which never call the denied API.
+  Destroy empties and deletes the bucket only when `force_destroy = true` (never for the state bucket).
+- **Migration:** a `removed { lifecycle { destroy = false } }` block forgot the broken resource without deleting the bucket.
+- **Trade-off:** requires the AWS CLI where Terraform runs; bucket drift on the bucket object itself is not detected.
+  On a regular AWS account the module would use `aws_s3_bucket` directly.
