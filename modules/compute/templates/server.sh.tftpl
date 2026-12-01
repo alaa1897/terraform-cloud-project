@@ -1,0 +1,166 @@
+#!/bin/bash
+# =============================================================================
+# k3s SERVER bootstrap (rendered by Terraform, runs once at first boot).
+#  1. read the cluster join token from SSM Parameter Store (never in user data)
+#  2. configure + install k3s (embedded etcd, snapshots to S3, Traefik on NodePort)
+#  3. install ArgoCD (k3s Helm controller) and hand over to GitOps (app-of-apps)
+#  4. create the DB secret from the RDS-managed Secrets Manager secret
+# Log: /var/log/k3s-bootstrap.log
+# =============================================================================
+set -euo pipefail
+exec > >(tee -a /var/log/k3s-bootstrap.log) 2>&1
+echo "=== k3s server bootstrap started $(date -Is) ==="
+
+export AWS_DEFAULT_REGION="${region}"
+
+# --- AWS CLI (Ubuntu AMI ships without it) -----------------------------------
+if ! command -v aws >/dev/null 2>&1; then
+  snap install aws-cli --classic
+fi
+export PATH=$PATH:/snap/bin
+
+# --- Instance metadata (IMDSv2) ----------------------------------------------
+IMDS_TOKEN=$(curl -sS -X PUT http://169.254.169.254/latest/api/token -H "X-aws-ec2-metadata-token-ttl-seconds: 300")
+AZ=$(curl -sS -H "X-aws-ec2-metadata-token: $IMDS_TOKEN" http://169.254.169.254/latest/meta-data/placement/availability-zone)
+
+# --- Join token from SSM (SecureString) --------------------------------------
+K3S_TOKEN=$(aws ssm get-parameter --name "${token_parameter}" --with-decryption --query Parameter.Value --output text)
+
+# --- k3s configuration --------------------------------------------------------
+mkdir -p /etc/rancher/k3s /var/lib/rancher/k3s/server/manifests
+umask 077
+cat > /etc/rancher/k3s/config.yaml <<EOF
+token: $K3S_TOKEN
+cluster-init: true
+write-kubeconfig-mode: "0600"
+disable:
+  - servicelb
+node-label:
+  - "topology.kubernetes.io/zone=$AZ"
+kube-controller-manager-arg:
+  - "node-monitor-grace-period=20s"
+etcd-snapshot-schedule-cron: "0 */6 * * *"
+etcd-snapshot-retention: 10
+etcd-s3: true
+etcd-s3-bucket: "${backup_bucket}"
+etcd-s3-region: "${region}"
+etcd-s3-folder: "etcd"
+EOF
+umask 022
+
+# --- Traefik (bundled with k3s) exposed on a fixed NodePort for the ALB -------
+cat > /var/lib/rancher/k3s/server/manifests/traefik-config.yaml <<'EOF'
+apiVersion: helm.cattle.io/v1
+kind: HelmChartConfig
+metadata:
+  name: traefik
+  namespace: kube-system
+spec:
+  valuesContent: |-
+    deployment:
+      replicas: 2
+    service:
+      type: NodePort
+    ports:
+      web:
+        nodePort: ${node_port}
+    additionalArguments:
+      - "--serversTransport.forwardingTimeouts.dialTimeout=2s"
+    affinity:
+      podAntiAffinity:
+        preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            podAffinityTerm:
+              topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  app.kubernetes.io/name: traefik
+EOF
+
+# --- ArgoCD (installed by the k3s Helm controller) ---------------------------
+cat > /var/lib/rancher/k3s/server/manifests/argocd.yaml <<'EOF'
+apiVersion: helm.cattle.io/v1
+kind: HelmChart
+metadata:
+  name: argocd
+  namespace: kube-system
+spec:
+  repo: https://argoproj.github.io/argo-helm
+  chart: argo-cd
+  targetNamespace: argocd
+  createNamespace: true
+  valuesContent: |-
+    configs:
+      params:
+        server.insecure: true
+        server.rootpath: /argocd
+        server.basehref: /argocd
+    dex:
+      enabled: false
+    notifications:
+      enabled: false
+EOF
+
+# --- Install k3s ---------------------------------------------------------------
+curl -sfL https://get.k3s.io | INSTALL_K3S_CHANNEL="${k3s_channel}" sh -s - server
+
+export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+until kubectl get nodes >/dev/null 2>&1; do echo "waiting for the API server..."; sleep 5; done
+kubectl wait --for=condition=Ready node --all --timeout=300s || true
+
+# --- Database credentials: Secrets Manager -> Kubernetes secret ---------------
+kubectl create namespace app --dry-run=client -o yaml | kubectl apply -f -
+DB_SECRET=$(aws secretsmanager get-secret-value --secret-id "${db_secret_arn}" --query SecretString --output text)
+DB_USER=$(printf '%s' "$DB_SECRET" | python3 -c 'import json,sys; print(json.load(sys.stdin)["username"])')
+DB_PASSWORD=$(printf '%s' "$DB_SECRET" | python3 -c 'import json,sys; print(json.load(sys.stdin)["password"])')
+kubectl -n app create secret generic db-credentials \
+  --from-literal=DB_HOST="${db_host}" \
+  --from-literal=DB_PORT="${db_port}" \
+  --from-literal=DB_NAME="${db_name}" \
+  --from-literal=DB_USER="$DB_USER" \
+  --from-literal=DB_PASSWORD="$DB_PASSWORD" \
+  --dry-run=client -o yaml | kubectl apply -f -
+unset DB_SECRET DB_PASSWORD
+
+# --- Hand over to GitOps: ArgoCD root application (app-of-apps) ---------------
+until kubectl get crd applications.argoproj.io >/dev/null 2>&1; do echo "waiting for ArgoCD CRDs..."; sleep 10; done
+cat <<EOF | kubectl apply -f -
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: root
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: ${gitops_repo}
+    targetRevision: ${gitops_revision}
+    path: ${gitops_path}
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argocd
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+EOF
+
+# --- Housekeeping: remove nodes whose EC2 instance no longer exists ----------
+cat > /usr/local/bin/cleanup-dead-nodes.sh <<'EOF'
+#!/bin/bash
+# Nodes terminated by the Auto Scaling Group stay "NotReady" in Kubernetes: delete them.
+export KUBECONFIG=/etc/rancher/k3s/k3s.yaml PATH=$PATH:/snap/bin:/usr/local/bin
+for node in $(kubectl get nodes --no-headers | awk '$2 ~ /NotReady/ {print $1}'); do
+  ip=$(kubectl get node "$node" -o jsonpath='{.status.addresses[?(@.type=="InternalIP")].address}')
+  state=$(aws ec2 describe-instances --filters "Name=private-ip-address,Values=$ip" \
+    --query 'Reservations[].Instances[].State.Name' --output text)
+  if [[ -z "$state" || "$state" =~ ^(terminated|shutting-down)$ ]]; then
+    echo "$(date -Is) deleting dead node $node ($ip)"
+    kubectl delete node "$node" --wait=false
+  fi
+done
+EOF
+chmod +x /usr/local/bin/cleanup-dead-nodes.sh
+echo "*/2 * * * * root /usr/local/bin/cleanup-dead-nodes.sh >> /var/log/cleanup-dead-nodes.log 2>&1" > /etc/cron.d/cleanup-dead-nodes
+
+echo "=== k3s server bootstrap finished $(date -Is) ==="

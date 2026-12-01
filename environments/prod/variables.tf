@@ -60,3 +60,78 @@ variable "nat_gateway_mode" {
   type        = string
   default     = "single"
 }
+
+variable "create_iam_role" {
+  description = "Create a least-privilege node role (regular AWS account). false on Learner Lab (LabInstanceProfile)."
+  type        = bool
+  default     = false
+}
+
+variable "server_instance_type" {
+  description = "Instance type of the k3s server."
+  type        = string
+  default     = "t3.medium"
+}
+
+variable "instance_type" {
+  description = "Instance type of the worker nodes."
+  type        = string
+  default     = "t3.medium"
+}
+
+variable "min_size" {
+  description = "Minimum number of worker nodes (>= 2 for availability)."
+  type        = number
+  default     = 2
+}
+
+variable "max_size" {
+  description = "Maximum number of worker nodes."
+  type        = number
+  default     = 4
+
+  validation {
+    condition     = var.max_size >= 2 && var.max_size <= 8
+    error_message = "max_size must be between 2 and 8 (Learner Lab instance limits)."
+  }
+}
+
+variable "db_instance_class" {
+  description = "RDS instance class."
+  type        = string
+  default     = "db.t3.micro"
+}
+
+variable "db_multi_az" {
+  description = "RDS standby in a second AZ."
+  type        = bool
+  default     = false
+}
+
+variable "db_backup_retention_days" {
+  description = "RDS automated backups retention (days)."
+  type        = number
+  default     = 1
+}
+
+variable "k3s_channel" {
+  description = "k3s release channel."
+  type        = string
+  default     = "stable"
+}
+
+variable "gitops_repo_url" {
+  description = "Git repository watched by ArgoCD (must be readable without credentials)."
+  type        = string
+
+  validation {
+    condition     = can(regex("^https://", var.gitops_repo_url))
+    error_message = "gitops_repo_url must be an https:// URL."
+  }
+}
+
+variable "gitops_revision" {
+  description = "Branch watched by ArgoCD."
+  type        = string
+  default     = "main"
+}

@@ -1,0 +1,41 @@
+#!/bin/bash
+# =============================================================================
+# k3s WORKER (agent) bootstrap — launched by the Auto Scaling Group.
+# Any new instance joins the cluster on its own: this is what makes the ASG self-healing.
+# Log: /var/log/k3s-bootstrap.log
+# =============================================================================
+set -euo pipefail
+exec > >(tee -a /var/log/k3s-bootstrap.log) 2>&1
+echo "=== k3s agent bootstrap started $(date -Is) ==="
+
+export AWS_DEFAULT_REGION="${region}"
+
+if ! command -v aws >/dev/null 2>&1; then
+  snap install aws-cli --classic
+fi
+export PATH=$PATH:/snap/bin
+
+IMDS_TOKEN=$(curl -sS -X PUT http://169.254.169.254/latest/api/token -H "X-aws-ec2-metadata-token-ttl-seconds: 300")
+AZ=$(curl -sS -H "X-aws-ec2-metadata-token: $IMDS_TOKEN" http://169.254.169.254/latest/meta-data/placement/availability-zone)
+
+K3S_TOKEN=$(aws ssm get-parameter --name "${token_parameter}" --with-decryption --query Parameter.Value --output text)
+
+mkdir -p /etc/rancher/k3s
+umask 077
+cat > /etc/rancher/k3s/config.yaml <<EOF
+server: https://${server_ip}:6443
+token: $K3S_TOKEN
+node-label:
+  - "topology.kubernetes.io/zone=$AZ"
+EOF
+umask 022
+
+# Wait for the control plane (k3s answers "pong" on /ping without authentication)
+until curl -sk --max-time 5 https://${server_ip}:6443/ping >/dev/null; do
+  echo "waiting for the k3s server at ${server_ip}..."
+  sleep 10
+done
+
+curl -sfL https://get.k3s.io | INSTALL_K3S_CHANNEL="${k3s_channel}" sh -s - agent
+
+echo "=== k3s agent bootstrap finished $(date -Is) ==="

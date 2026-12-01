@@ -1,8 +1,20 @@
 # dev: minimal sizing, deployed automatically on merge to main.
-# Non-sensitive values only. Secrets (DB password...) are generated and stored by AWS, never here.
+# Non-sensitive values only. Secrets (DB password, cluster token) are generated and stored by AWS.
 project_name     = "cloud5"
 environment      = "dev"
 owner            = "aziz"
 vpc_cidr         = "10.20.0.0/16"
 azs              = ["us-east-1a", "us-east-1b"]
 nat_gateway_mode = "single"
+
+server_instance_type = "t3.medium"
+instance_type        = "t3.medium"
+min_size             = 2
+max_size             = 4
+
+db_instance_class        = "db.t3.micro"
+db_multi_az              = false
+db_backup_retention_days = 1
+
+gitops_repo_url = "https://github.com/alaa1897/terraform-cloud-project.git"
+gitops_revision = "main"
