@@ -24,4 +24,4 @@ configMapGenerator:
 # The app pipeline rewrites newTag after each build: deploying = committing to Git.
 images:
   - name: ghcr.io/alaa1897/cloud5-app
-    newTag: "latest"
+    newTag: "95e74e7d6986"
