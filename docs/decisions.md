@@ -63,3 +63,38 @@ Short records of every significant choice, its reason and its trade-off. Reuse t
 - **Migration:** a `removed { lifecycle { destroy = false } }` block forgot the broken resource without deleting the bucket.
 - **Trade-off:** requires the AWS CLI where Terraform runs; bucket drift on the bucket object itself is not detected.
   On a regular AWS account the module would use `aws_s3_bucket` directly.
+
+## ADR-011 — Application images on GitHub Container Registry
+- Pulling from private ECR requires renewing a 12-hour token on every node; Learner Lab credentials also expire
+  every 4 hours, which would make the app pipeline fail outside lab sessions.
+- **Decision:** public GHCR image, pushed with the workflow's own `GITHUB_TOKEN`. The ECR repository created by the
+  bootstrap remains available for private images (would need an ECR credential provider on the nodes).
+
+## ADR-012 — Traefik (bundled with k3s) as ingress controller
+- Ships with k3s, configured declaratively (`HelmChartConfig`): NodePort 30080 for the ALB, 2 replicas spread over
+  nodes, 2 s dial timeout + retry middleware so a dead pod is skipped transparently during a node failure.
+- ingress-nginx was not chosen (extra component; the Kubernetes project announced its retirement).
+
+## ADR-013 — ALB reaches the nodes through a NodePort (no AWS Load Balancer Controller)
+- The AWS Load Balancer Controller needs its own IAM role (IRSA), impossible in Learner Lab.
+- **Decision:** Terraform owns the ALB and target group; the worker ASG registers its instances in the target
+  group; Traefik listens on a fixed NodePort. Nothing in AWS is created by Kubernetes, so `terraform destroy`
+  leaves nothing behind.
+
+## ADR-014 — ASG health checks of type EC2 (not ELB)
+- On a fresh cluster the app is deployed by ArgoCD several minutes after the nodes boot; ELB health checks would
+  terminate nodes in a loop before that. The ALB health check still removes a failing node from the rotation in
+  ~20 s, and EC2 health checks replace stopped/impaired instances.
+
+## ADR-015 — GitOps with ArgoCD (app-of-apps)
+- Terraform installs ArgoCD and applies one root Application; everything else in the cluster comes from `gitops/`.
+- CI never holds cluster credentials. A deployment is a Git commit (image tag), rollbacks are `git revert`.
+- `selfHeal` reverts manual changes, `prune` removes what is deleted from Git.
+
+## ADR-016 — Observability: Prometheus + Grafana + Loki (S3) + Alloy
+- kube-prometheus-stack for metrics and alerts (app replicas, node not ready, database down), Grafana dashboard
+  as code (ConfigMap), Loki single-binary storing chunks in the S3 logs bucket (credentials from the instance
+  profile via IMDSv2, hop limit 2), Grafana Alloy (successor of Promtail/Grafana Agent) collecting pod logs.
+- Logs of a pod survive its node: they are already in Loki/S3 when the node dies.
+- Limits: Prometheus data on node-local storage (1-day retention), lost if that node dies — acceptable for an
+  ephemeral environment; production would use EBS-backed volumes or a remote-write backend.

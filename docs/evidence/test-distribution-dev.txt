@@ -1,0 +1,13 @@
+
+==== Load distribution test — 40 requests —  ====
+Requests per availability zone:
+  20 us-east-1a
+  20 us-east-1b
+Requests per EC2 instance:
+  20 i-056ffb54449484ffb
+  20 i-057d1cf05d90f72d5
+Requests per pod:
+  20 cloud5-app-f89bbc8b6-4482r
+  20 cloud5-app-f89bbc8b6-7x9h6
+Distinct AZs: 2 — distinct pods: 2
+RESULT: PASS

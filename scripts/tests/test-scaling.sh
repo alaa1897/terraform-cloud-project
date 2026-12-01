@@ -7,7 +7,7 @@ out="$EVIDENCE_DIR/test-scaling-$ENV.txt"
   asg="$(tf_out workers_asg_name)"
   original=$(aws autoscaling describe-auto-scaling-groups --auto-scaling-group-names "$asg" \
     --query 'AutoScalingGroups[0].DesiredCapacity' --output text)
-  banner "Auto Scaling test — $(date -Is) — desired $original -> $TARGET"
+  banner "Auto Scaling test — $(date "+%Y-%m-%d %H:%M:%S %Z") — desired $original -> $TARGET"
   aws autoscaling set-desired-capacity --auto-scaling-group-name "$asg" --desired-capacity "$TARGET"
 
   for _ in $(seq 1 40); do
@@ -25,5 +25,13 @@ out="$EVIDENCE_DIR/test-scaling-$ENV.txt"
 
   echo "Restoring desired capacity to $original"
   aws autoscaling set-desired-capacity --auto-scaling-group-name "$asg" --desired-capacity "$original"
+  echo "Waiting for the scale-in to complete (so the next test starts from a stable state)..."
+  for _ in $(seq 1 40); do
+    total=$(aws autoscaling describe-auto-scaling-groups --auto-scaling-group-names "$asg" \
+      --query 'length(AutoScalingGroups[0].Instances)' --output text)
+    echo "$(date +%T) instances: $total / $original"
+    (( total <= original )) && break
+    sleep 15
+  done
   (( inservice >= TARGET )) && echo "RESULT: PASS" || { echo "RESULT: FAIL"; exit 1; }
 } | tee "$out"

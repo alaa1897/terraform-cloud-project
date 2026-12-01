@@ -1,97 +1,107 @@
 # Terraform Cloud Platform — k3s, GitOps & Observability on AWS
 
-Modular, secure and reproducible AWS platform built with **Terraform**, running a containerized web app on
-**self-managed Kubernetes (k3s)**, deployed by **ArgoCD** (GitOps) and observed with
-**Prometheus / Grafana / Loki / Alloy**. Every change goes through a **CI/CD pipeline** that checks, scans and
-plans the code before any deployment.
+Modular, secure and reproducible AWS platform built with **Terraform**. A containerized web application runs on
+**self-managed Kubernetes (k3s)** behind an **Application Load Balancer**, stores its data in **RDS PostgreSQL**,
+is deployed by **ArgoCD** (GitOps) and observed with **Prometheus / Grafana / Loki / Alloy**. Every change goes
+through **GitHub Actions** pipelines that lint, scan, plan and require approval before touching test or prod.
 
 > Built on AWS Academy Learner Lab (us-east-1, no IAM role creation, ~$50 budget).
-> Design choices and their trade-offs are recorded in [docs/decisions.md](docs/decisions.md).
+> Constraints and design choices are recorded in [docs/decisions.md](docs/decisions.md).
 
-## Architecture (target)
+
+## Architecture
 
 ```
-Developers -> GitHub -> CI (fmt, validate, tflint, trivy, plan) -> approval -> Terraform -> AWS
-                    \-> App CI (test, build, scan, push ECR) -> Git tag bump -> ArgoCD -> k3s
-
-VPC 10.20.0.0/16 over 2 AZs
- ├─ public  10.20.1.0/24, 10.20.2.0/24    ALB (HTTP/HTTPS) + NAT gateway
- ├─ app     10.20.11.0/24, 10.20.12.0/24  k3s server + worker ASG (Launch Template)  [egress via NAT]
- └─ db      10.20.21.0/24, 10.20.22.0/24  RDS PostgreSQL                              [no Internet route]
+Internet ─▶ ALB (public subnets, 2 AZs) ─▶ NodePort 30080 ─▶ Traefik ─▶ app pods ─▶ RDS PostgreSQL (isolated subnets)
+                                            k3s server + worker ASG (private subnets, 2 AZs)
+GitHub ─▶ terraform.yml (fmt, validate, tflint, trivy, plan, approval, apply) ─▶ AWS
+       ─▶ app.yml (tests, build, trivy, push GHCR, bump tag) ─▶ gitops/ ─▶ ArgoCD ─▶ k3s
 ```
 
-## Status
+Details and diagrams: [docs/architecture.md](docs/architecture.md) · security: [docs/security.md](docs/security.md)
+· costs: [docs/costs.md](docs/costs.md) · tests: [docs/tests.md](docs/tests.md)
 
-| Component | Status |
+| Brief requirement | Implementation |
 |---|---|
-| Bootstrap (state bucket, ECR) | ✅ |
-| `network` module | ✅ |
-| CI pipeline (fmt, validate, tflint, trivy, plan, gated apply) | ✅ |
-| `security`, `database`, `storage`, `compute` (k3s), `load-balancer` modules | ⏳ |
-| App + container pipeline, ArgoCD, monitoring stack | ⏳ |
+| VPC 2 AZs, 6 subnets, IGW, NAT, routes | `modules/network` (DB tier has no Internet route) |
+| Public ALB, HTTP | `modules/load-balancer` (health check, access logs) |
+| Launch Template + ASG ≥ 2 | `modules/compute` (k3s workers, target tracking CPU) |
+| Private database | `modules/database` (RDS PostgreSQL, Secrets Manager password, TLS) |
+| S3 for logs/backups | `modules/storage` (ALB logs, Loki, etcd snapshots) |
+| Security groups chain, least privilege | `modules/security` |
+| dev / test / prod | `environments/*` — same modules, own tfvars, own state |
+| Remote state, encrypted, locked | `bootstrap/` — S3 versioned + `use_lockfile` |
+| CI/CD with approval | `.github/workflows/terraform.yml` + GitHub Environments |
 
 ## Repository layout
 
 ```
-.github/workflows/terraform.yml   infra pipeline
-bootstrap/                        one-time: state bucket + ECR (never destroyed)
-modules/<name>/                   reusable modules (main, variables, outputs, versions, README)
-environments/{dev,test,prod}/     one root per env: own tfvars, own state key, same modules
-scripts/                          credentials refresh, billable-resources check
-docs/                             decisions, architecture, test results
+.github/workflows/   terraform.yml (infrastructure), app.yml (application)
+bootstrap/           one-time: state bucket + ECR (never destroyed)
+modules/             network, security, database, storage, load-balancer, compute, s3-bucket
+environments/        dev, test, prod — one root each, same modules, different tfvars
+app/                 FastAPI demo app, Dockerfile, unit tests
+gitops/              ArgoCD applications, Kubernetes manifests, monitoring stack
+scripts/             credentials, cluster access (SSM), tests, billing check
+docs/                architecture, security, costs, tests, decisions, evidence
 ```
 
 ## Prerequisites
 
-- Terraform >= 1.10, AWS CLI v2, GitHub CLI (`gh`), `make`, optionally `tflint`, `trivy`, `pre-commit`
-- An AWS Academy Learner Lab session: copy *AWS Details → AWS CLI* into `~/.aws/credentials` (`[default]`)
+Terraform ≥ 1.10, AWS CLI v2, GitHub CLI, make, Python 3 (tflint, trivy, pre-commit optional).
 
 ## Getting started
 
 ```bash
-# 1. Once per lab account: create the state bucket and ECR repository
-make bootstrap
-
-# 2. Each lab session: push the fresh lab credentials to GitHub Actions
-make secrets
-
-# 3. Work
-make validate            # offline checks on every root
-make plan ENV=dev        # plan against the S3 backend
-make up   ENV=dev        # create the platform (timed)
-make down ENV=dev        # destroy + verify nothing billable remains  <-- ALWAYS before leaving the lab
+make bootstrap              # once: state bucket + ECR
+# each lab session
+make creds                  # Learner Lab credentials from the clipboard
+make secrets                # same credentials for GitHub Actions
+make up      ENV=dev        # ~15-20 min: infrastructure + k3s + ArgoCD + app, prints the URLs
+make test-all ENV=dev       # runtime tests, evidence in docs/evidence/
+make down    ENV=dev        # destroy + verify nothing billable is left   <-- always before leaving
 ```
+
+Useful: `make outputs`, `make k3s CMD="kubectl get pods -A"`, `make argocd-password`, `make grafana-password`,
+`make help`.
+
+| URL | |
+|---|---|
+| `http://<alb>/` | application (pod, node, instance, AZ, visits stored in RDS) |
+| `http://<alb>/argocd` | ArgoCD — `admin` / `make argocd-password` |
+| `http://<alb>/grafana` | Grafana — `admin` / `make grafana-password`, dashboard "Cloud5" |
 
 ## Authentication (no secret in the repository)
 
-- **Local:** the AWS CLI reads the lab session credentials from `~/.aws/credentials` (outside the repo).
-- **CI:** the same short-lived credentials are stored as GitHub encrypted secrets by `scripts/refresh-gh-secrets.sh`.
-  OIDC federation would be used on a real account; Learner Lab forbids it (see ADR-006).
+- **Local:** AWS CLI reads the lab session credentials from `~/.aws/credentials` (outside the repo, `make creds`).
+- **CI:** the same short-lived credentials as GitHub encrypted secrets (`make secrets`). OIDC is the production
+  design; Learner Lab forbids creating the provider/role (ADR-006).
+- **Application:** DB password generated by RDS in Secrets Manager, k3s token in SSM Parameter Store.
 
 ## CI/CD
 
-| Trigger | What happens |
-|---|---|
-| Pull request | fmt check, validate, tflint, Trivy scan, then plan for dev, test and prod, posted as PR comments |
-| Merge to `main` | Plan + automatic apply on **dev** |
-| Manual run (`workflow_dispatch`) | plan / apply / destroy on the chosen environment; **test & prod require approval** |
-
-One-time GitHub setup: *Settings → Environments* → create `dev`, `test` (required reviewer) and `prod`
-(required reviewer + deployment branch `main`); protect the `main` branch (PR required, checks must pass).
+| Trigger | Infrastructure (`terraform.yml`) | Application (`app.yml`) |
+|---|---|---|
+| Pull request | fmt, validate, tflint, Trivy, plan dev/test/prod posted as PR comments | unit tests, build, Trivy image scan |
+| Merge to `main` | plan + automatic apply on **dev** | push to GHCR, commit the new tag in `gitops/` → ArgoCD deploys |
+| Manual run | plan / apply / destroy on any env, **test & prod require approval**, prod only from `main` | — |
 
 ## Costs
 
-The platform is destroyed at the end of each work session; only the state bucket and ECR (cents per month) persist.
-Detailed estimate: see `docs/costs.md` (to come).
+≈ $0.23/h for dev (≈ $165/month if left running). Destroyed after every session: ≈ $10/week. See
+[docs/costs.md](docs/costs.md).
 
 ## Troubleshooting
 
 | Symptom | Fix |
 |---|---|
-| `ExpiredToken` / `InvalidClientTokenId` | Lab session ended: refresh `~/.aws/credentials`, then `make secrets` |
-| `Error acquiring the state lock` | Another run is in progress; otherwise remove the `.tflock` object for that env in the state bucket |
-| `Saved plan is stale` in CI apply | State changed after the plan: re-run the workflow to produce a new plan |
-| Region access denied | Learner Lab only allows us-east-1 / us-west-2 |
+| `ExpiredToken`, `voc-cancel-cred` in an error | lab session ended: Start Lab, `make creds`, `make secrets` |
+| `Unable to parse config file ~/.aws/credentials` | `make creds` (fixes line breaks and the `[default]` header) |
+| `Error acquiring the state lock` | another run in progress; otherwise delete `<env>/terraform.tfstate.tflock` in the state bucket |
+| `doesn't match any of the checksums` in CI | `terraform providers lock -platform=darwin_arm64 -platform=linux_amd64` in each root |
+| App not answering after `make up` | `make k3s CMD="tail -50 /var/log/k3s-bootstrap.log"`, `make k3s CMD="kubectl get pods -A"` |
+| Pods `ImagePullBackOff` | make the GHCR package `cloud5-app` public (Packages → settings → visibility) |
+| `AccessDenied ... service control policy` | Learner Lab restriction — see ADR-010 for the S3 example |
 
 ## License
 

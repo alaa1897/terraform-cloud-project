@@ -6,7 +6,7 @@ DURATION="${DURATION:-240}"
 out="$EVIDENCE_DIR/test-failover-$ENV.txt"
 {
   url="$(tf_out app_url)"; asg="$(tf_out workers_asg_name)"
-  banner "Failover test — $(date -Is)"
+  banner "Failover test — $(date "+%Y-%m-%d %H:%M:%S %Z")"
   echo "Instances before:"
   aws autoscaling describe-auto-scaling-groups --auto-scaling-group-names "$asg" \
     --query 'AutoScalingGroups[0].Instances[].[InstanceId,AvailabilityZone,LifecycleState,HealthStatus]' --output table
@@ -17,7 +17,7 @@ out="$EVIDENCE_DIR/test-failover-$ENV.txt"
   # Traffic generator: one request every 0.5 s, log status + AZ
   ( end=$(( $(date +%s) + DURATION ))
     while (( $(date +%s) < end )); do
-      r=$(curl -s -o /tmp/f.json -w '%{http_code}' --max-time 3 "$url/api/info" || echo 000)
+      r=$(curl -s -o /tmp/f.json -w '%{http_code}' --max-time 3 "$url/api/info" || true); r=${r:-000}
       az=$(python3 -c 'import json; print(json.load(open("/tmp/f.json"))["az"])' 2>/dev/null || echo "-")
       echo "$(date +%T) $r $az"
       sleep 0.5

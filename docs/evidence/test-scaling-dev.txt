@@ -1,0 +1,20 @@
+
+==== Auto Scaling test —  — desired 2 -> 3 ====
+22:09:29 InService: 2 / 3
+22:09:45 InService: 3 / 3
+----------------------------------------------------
+|             DescribeAutoScalingGroups            |
++---------------------+--------------+-------------+
+|  i-036ffc0f9801f40b0|  us-east-1a  |  InService  |
+|  i-056ffb54449484ffb|  us-east-1b  |  InService  |
+|  i-057d1cf05d90f72d5|  us-east-1a  |  InService  |
++---------------------+--------------+-------------+
+Waiting 90 s for the new node to join the cluster...
+NAME              STATUS   ROLES                AGE   VERSION        ZONE
+ip-10-20-11-110   Ready    <none>               67s   v1.37.2+k3s1   us-east-1a
+ip-10-20-11-241   Ready    <none>               63m   v1.37.2+k3s1   us-east-1a
+ip-10-20-11-89    Ready    control-plane,etcd   64m   v1.37.2+k3s1   us-east-1a
+ip-10-20-12-185   Ready    <none>               63m   v1.37.2+k3s1   us-east-1b
+
+Restoring desired capacity to 2
+RESULT: PASS
