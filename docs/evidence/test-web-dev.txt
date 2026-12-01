@@ -1,0 +1,20 @@
+
+==== Web access test —  — http://cloud5-dev-alb-1635276495.us-east-1.elb.amazonaws.com ====
+HTTP status: 200
+<h1>Terraform Cloud Platform</h1>
+{
+    "version": "version-95e74e7d6986",
+    "pod": "cloud5-app-f89bbc8b6-4482r",
+    "node": "ip-10-20-12-185",
+    "instance_id": "i-056ffb54449484ffb",
+    "az": "us-east-1b",
+    "database": {
+        "status": "connected",
+        "total": 79,
+        "by_az": {
+            "us-east-1a": 39,
+            "us-east-1b": 40
+        }
+    }
+}
+RESULT: PASS

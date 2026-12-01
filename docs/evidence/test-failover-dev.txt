@@ -1,0 +1,39 @@
+
+==== Failover test —  ====
+Instances before:
+---------------------------------------------------------------
+|                  DescribeAutoScalingGroups                  |
++----------------------+-------------+------------+-----------+
+|  i-036ffc0f9801f40b0 |  us-east-1a |  InService |  Healthy  |
+|  i-056ffb54449484ffb |  us-east-1b |  InService |  Healthy  |
+|  i-057d1cf05d90f72d5 |  us-east-1a |  InService |  Healthy  |
++----------------------+-------------+------------+-----------+
+
+22:11:42 >>> Terminating worker i-036ffc0f9801f40b0 (simulated instance failure)
+Terminating EC2 instance: i-036ffc0f9801f40b0
+
+Requests sent: 237 — successful: 232 — failed: 5
+Availability during the failure: 97.89 %
+Non-200 responses (if any):
+22:12:26 000000 us-east-1b
+22:12:32 502 -
+22:12:34 502 -
+22:12:36 502 -
+22:12:40 000000 -
+
+Instances after (replacement launched by the ASG):
+---------------------------------------------------------------
+|                  DescribeAutoScalingGroups                  |
++----------------------+-------------+------------+-----------+
+|  i-056ffb54449484ffb |  us-east-1b |  InService |  Healthy  |
+|  i-07f5363b8f9358370 |  us-east-1a |  InService |  Healthy  |
++----------------------+-------------+------------+-----------+
+Scaling activity:
+---------------------------------------------------------------------------------------------------------
+|                                       DescribeScalingActivities                                       |
++-----------------------------------+-------------+-----------------------------------------------------+
+|  2026-12-01T21:11:55.546000+00:00 |  Successful |  Launching a new EC2 instance: i-07f5363b8f9358370  |
+|  2026-12-01T21:11:43.686000+00:00 |  Successful |  Terminating EC2 instance: i-036ffc0f9801f40b0      |
+|  2026-12-01T21:11:33.845000+00:00 |  Successful |  Terminating EC2 instance: i-057d1cf05d90f72d5      |
++-----------------------------------+-------------+-----------------------------------------------------+
+RESULT: PASS (service stayed available)

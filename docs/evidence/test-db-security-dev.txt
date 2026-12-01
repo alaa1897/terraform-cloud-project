@@ -1,0 +1,31 @@
+
+==== Database exposure test —  ====
+----------------------------------------------------------------------------------
+|                               DescribeDBInstances                              |
++---------------------+----------------------------------------------------------+
+|  Encrypted          |  True                                                    |
+|  Endpoint           |  cloud5-dev-db.cjoeomqcmscb.us-east-1.rds.amazonaws.com  |
+|  MultiAZ            |  False                                                   |
+|  Port               |  5432                                                    |
+|  PubliclyAccessible |  False                                                   |
++---------------------+----------------------------------------------------------+
+||                                SecurityGroups                                ||
+|+------------------------------------------------------------------------------+|
+||  sg-0a54e7411d725c24e                                                        ||
+|+------------------------------------------------------------------------------+|
+DNS resolution from the Internet (private address expected):
+10.20.22.85
+TCP connection attempt from this machine (Internet) to cloud5-dev-db.cjoeomqcmscb.us-east-1.rds.amazonaws.com:5432, 8 s timeout:
+  refused / timed out -> not reachable from the Internet
+Security group rules of the database (only the nodes SG on 5432):
+---------------------------------------------------------------------
+|                    DescribeSecurityGroupRules                     |
++------+---------+-------+--------+------------------------+--------+
+| Cidr | Egress  | From  | Proto  |        Source          |  To    |
++------+---------+-------+--------+------------------------+--------+
+|  None|  False  |  5432 |  tcp   |  sg-05c4413ec6a3b0b34  |  5432  |
++------+---------+-------+--------+------------------------+--------+
+Connection from inside the cluster (an app pod) must work:
+  pod -> RDS:5432 OK
+
+RESULT: PASS

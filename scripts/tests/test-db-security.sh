@@ -4,7 +4,7 @@ source "$(dirname "$0")/../lib.sh"
 out="$EVIDENCE_DIR/test-db-security-$ENV.txt"
 {
   id="$(tf_out db_identifier)"
-  banner "Database exposure test — $(date -Is)"
+  banner "Database exposure test — $(date "+%Y-%m-%d %H:%M:%S %Z")"
   aws rds describe-db-instances --db-instance-identifier "$id" \
     --query 'DBInstances[0].{Endpoint:Endpoint.Address,Port:Endpoint.Port,PubliclyAccessible:PubliclyAccessible,Encrypted:StorageEncrypted,MultiAZ:MultiAZ,SecurityGroups:VpcSecurityGroups[].VpcSecurityGroupId}' \
     --output table

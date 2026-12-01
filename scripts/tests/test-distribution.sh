@@ -5,7 +5,7 @@ N="${N:-40}"
 out="$EVIDENCE_DIR/test-distribution-$ENV.txt"
 {
   url="$(tf_out app_url)"
-  banner "Load distribution test — $N requests — $(date -Is)"
+  banner "Load distribution test — $N requests — $(date "+%Y-%m-%d %H:%M:%S %Z")"
   for _ in $(seq 1 "$N"); do
     curl -s --max-time 5 "$url/api/info" \
       | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["az"], d["instance_id"], d["pod"])' \

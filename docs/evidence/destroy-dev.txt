@@ -1,0 +1,8 @@
+Checking billable resources in us-east-1 ...
+[ok] no EC2 instances (running/pending)
+[ok] no NAT gateways
+[ok] no Elastic IPs
+[ok] no load balancers
+[ok] no RDS instances
+[ok] no unattached EBS volumes
+All clear: nothing billable left running (state bucket and ECR are kept on purpose).
