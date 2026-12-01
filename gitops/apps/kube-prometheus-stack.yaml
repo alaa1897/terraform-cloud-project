@@ -1,0 +1,115 @@
+# Prometheus + Alertmanager + Grafana + node-exporter + kube-state-metrics.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: kube-prometheus-stack
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  project: default
+  source:
+    repoURL: https://prometheus-community.github.io/helm-charts
+    chart: kube-prometheus-stack
+    targetRevision: "*"
+    helm:
+      valuesObject:
+        # k3s runs these components inside the k3s binary: nothing to scrape separately.
+        kubeEtcd:
+          enabled: false
+        kubeControllerManager:
+          enabled: false
+        kubeScheduler:
+          enabled: false
+        kubeProxy:
+          enabled: false
+        prometheus:
+          prometheusSpec:
+            retention: 1d
+            # Pick up ServiceMonitors from every namespace (the app's included).
+            serviceMonitorSelectorNilUsesHelmValues: false
+            podMonitorSelectorNilUsesHelmValues: false
+            ruleSelectorNilUsesHelmValues: false
+            resources:
+              requests:
+                cpu: 100m
+                memory: 400Mi
+              limits:
+                memory: 1200Mi
+        alertmanager:
+          alertmanagerSpec:
+            resources:
+              requests:
+                cpu: 10m
+                memory: 32Mi
+              limits:
+                memory: 128Mi
+        grafana:
+          grafana.ini:
+            server:
+              root_url: "%(protocol)s://%(domain)s/grafana/"
+              serve_from_sub_path: true
+          ingress:
+            enabled: true
+            ingressClassName: traefik
+            path: /grafana
+            pathType: Prefix
+            hosts: []
+          sidecar:
+            dashboards:
+              enabled: true
+              searchNamespace: ALL
+          additionalDataSources:
+            - name: Loki
+              uid: loki
+              type: loki
+              access: proxy
+              url: http://loki.monitoring.svc:3100
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              memory: 384Mi
+        additionalPrometheusRulesMap:
+          cloud5:
+            groups:
+              - name: cloud5.rules
+                rules:
+                  - alert: Cloud5AppReplicasLow
+                    expr: sum(kube_deployment_status_replicas_available{namespace="app",deployment="cloud5-app"}) < 2
+                    for: 1m
+                    labels:
+                      severity: warning
+                    annotations:
+                      summary: "Fewer than 2 application replicas available"
+                  - alert: Cloud5NodeNotReady
+                    expr: kube_node_status_condition{condition="Ready",status="true"} == 0
+                    for: 1m
+                    labels:
+                      severity: critical
+                    annotations:
+                      summary: "Kubernetes node {{ $labels.node }} is not ready"
+                  - alert: Cloud5DatabaseDown
+                    expr: min(app_database_up) == 0
+                    for: 2m
+                    labels:
+                      severity: critical
+                    annotations:
+                      summary: "The application cannot reach the RDS database"
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: monitoring
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true
+    retry:
+      limit: 10
+      backoff:
+        duration: 30s
+        factor: 2
+        maxDuration: 5m

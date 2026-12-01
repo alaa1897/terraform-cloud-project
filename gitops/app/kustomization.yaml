@@ -1,0 +1,27 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: app
+
+resources:
+  - deployment.yaml
+  - service.yaml
+  - ingress.yaml
+  - middleware-retry.yaml
+  - hpa.yaml
+  - pdb.yaml
+  - servicemonitor.yaml
+
+# Grafana picks up any ConfigMap labelled grafana_dashboard=1 (sidecar).
+configMapGenerator:
+  - name: cloud5-dashboard
+    files:
+      - cloud5-dashboard.json
+    options:
+      disableNameSuffixHash: true
+      labels:
+        grafana_dashboard: "1"
+
+# The app pipeline rewrites newTag after each build: deploying = committing to Git.
+images:
+  - name: ghcr.io/alaa1897/cloud5-app
+    newTag: "latest"
